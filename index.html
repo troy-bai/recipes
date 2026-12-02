@@ -483,56 +483,85 @@
         return;
       }
 
-      let searchedRecipes = [];
-      const queryTerms = Array.from(new Set(
-        query.split(/\s+/).flatMap(part => tokenizeText(part, false))
-      )).filter(Boolean);
+      // 1. 優先執行多關鍵字 AND 精準比對（空白分隔的每個關鍵字都必須命中，避免「蘋果 肉」被「肉」洗版）
+      const spaceParts = query.split(/\s+/).filter(Boolean);
+      let searchedRecipes = recipeDb.map(recipe => {
+        const titleText = (recipe.title || "").toLowerCase();
+        const ingText = (recipe.ingredients || "").toLowerCase();
+        const tagsText = (recipe.tags || []).join(" ").toLowerCase();
+        const authorText = (recipe.author || "").toLowerCase();
+        const contentText = (recipe.content || "").toLowerCase();
 
-      if (searchIndex) {
+        let allMatched = true;
+        let score = 0;
+        for (const part of spaceParts) {
+          let partScore = 0;
+          if (titleText.includes(part)) partScore += 20;
+          if (tagsText.includes(part)) partScore += 12;
+          if (ingText.includes(part)) partScore += 10;
+          if (authorText.includes(part)) partScore += 5;
+          if (contentText.includes(part)) partScore += 1;
+
+          if (partScore === 0) {
+            allMatched = false;
+            break;
+          }
+          score += partScore;
+        }
+        return { recipe, score: allMatched ? score : 0 };
+      })
+      .filter(item => item.score > 0)
+      .sort((a, b) => b.score - a.score)
+      .map(item => item.recipe);
+
+      // 2. 若整句無空白或無全部命中，改用中文分詞拆解自然語言並依命中詞數排序
+      if (searchedRecipes.length === 0) {
+        const stopWords = new Set(["我想", "想吃", "怎麼", "如何", "做", "的", "了", "嗎", "有", "什麼", "料理", "食譜"]);
+        const segmentedTerms = Array.from(new Set(
+          spaceParts.flatMap(part => tokenizeText(part, false))
+        )).filter(t => t && !stopWords.has(t));
+
+        if (segmentedTerms.length > 0) {
+          searchedRecipes = recipeDb.map(recipe => {
+            const titleText = (recipe.title || "").toLowerCase();
+            const ingText = (recipe.ingredients || "").toLowerCase();
+            const tagsText = (recipe.tags || []).join(" ").toLowerCase();
+            const authorText = (recipe.author || "").toLowerCase();
+            const contentText = (recipe.content || "").toLowerCase();
+
+            let totalScore = 0;
+            let matchedTerms = 0;
+            for (const term of segmentedTerms) {
+              let termScore = 0;
+              if (titleText.includes(term)) termScore += 20;
+              if (tagsText.includes(term)) termScore += 12;
+              if (ingText.includes(term)) termScore += 10;
+              if (authorText.includes(term)) termScore += 5;
+              if (contentText.includes(term)) termScore += 1;
+              if (termScore > 0) {
+                matchedTerms += 1;
+                totalScore += termScore;
+              }
+            }
+            const score = matchedTerms > 0 ? totalScore + matchedTerms * 30 : 0;
+            return { recipe, score };
+          })
+          .filter(item => item.score > 0)
+          .sort((a, b) => b.score - a.score)
+          .map(item => item.recipe);
+        }
+      }
+
+      // 3. 若仍無結果（例如英文拼寫容錯），交由 MiniSearch 進行模糊檢索
+      if (searchedRecipes.length === 0 && searchIndex) {
         try {
           const results = searchIndex.search(query);
           searchedRecipes = results.map(result => {
             return recipeDb.find(r => r.id === result.id);
           }).filter(Boolean);
         } catch (e) {
-          console.error("MiniSearch 檢索發生錯誤，切換為本地引擎:", e);
-          searchIndex = null;
+          console.error("MiniSearch 檢索發生錯誤:", e);
         }
-      }
-
-      // 若 MiniSearch 未載入或無結果（例如子字串未成詞），啟用多關鍵字子字串比對引擎
-      if (!searchIndex || searchedRecipes.length === 0) {
-        const terms = queryTerms.length > 0 ? queryTerms : [query];
-        searchedRecipes = recipeDb.map(recipe => {
-          let totalScore = 0;
-          let matchedTerms = 0;
-          const ingText = (recipe.ingredients || "").toLowerCase();
-          const titleText = (recipe.title || "").toLowerCase();
-          const tagsText = (recipe.tags || []).map(t => t.toLowerCase());
-          const authorText = (recipe.author || "").toLowerCase();
-          const contentText = (recipe.content || "").toLowerCase();
-
-          for (const term of terms) {
-            let termScore = 0;
-            if (ingText.includes(term)) termScore += 10;
-            if (titleText.includes(term)) termScore += 5;
-            if (tagsText.some(t => t.includes(term))) termScore += 3;
-            if (authorText.includes(term)) termScore += 1;
-            if (contentText.includes(term)) termScore += 0.2;
-
-            if (termScore > 0) {
-              matchedTerms += 1;
-              totalScore += termScore;
-            }
-          }
-
-          // 多關鍵字同時命中給予額外加權，讓「全部關鍵字都符合」的食譜排在最前面
-          const score = matchedTerms > 0 ? totalScore + matchedTerms * 20 : 0;
-          return { recipe, score };
-        })
-        .filter(item => item.score > 0)
-        .sort((a, b) => b.score - a.score)
-        .map(item => item.recipe);
       }
 
       renderRecipeList(searchedRecipes);
