@@ -206,6 +206,7 @@
             searchOptions: {
               boost: { ingredients: 10, title: 5, tags: 3, author: 1, content: 0.05 }, // 欄位加權比重：食材 > 標題 > 標籤 > 內文
               tokenize: (text) => tokenizeText(text, false),
+              combineWith: 'AND',
               prefix: true, // 支援首碼匹配
               fuzzy: 0.2    // 容許少許拼寫錯誤 (模糊檢索)
             }
@@ -514,7 +515,7 @@
       .sort((a, b) => b.score - a.score)
       .map(item => item.recipe);
 
-      // 2. 若整句無空白或無全部命中，改用中文分詞拆解自然語言並依命中詞數排序
+      // 2. 若整句無空白（例如「蘋果肉」、「起司烘蛋」），改用中文分詞拆解並同樣要求「全部詞彙都要符合 (AND)」
       if (searchedRecipes.length === 0) {
         const stopWords = new Set(["我想", "想吃", "怎麼", "如何", "做", "的", "了", "嗎", "有", "什麼", "料理", "食譜"]);
         const segmentedTerms = Array.from(new Set(
@@ -530,7 +531,7 @@
             const contentText = (recipe.content || "").toLowerCase();
 
             let totalScore = 0;
-            let matchedTerms = 0;
+            let allMatched = true;
             for (const term of segmentedTerms) {
               let termScore = 0;
               if (titleText.includes(term)) termScore += 20;
@@ -538,13 +539,13 @@
               if (ingText.includes(term)) termScore += 10;
               if (authorText.includes(term)) termScore += 5;
               if (contentText.includes(term)) termScore += 1;
-              if (termScore > 0) {
-                matchedTerms += 1;
-                totalScore += termScore;
+              if (termScore === 0) {
+                allMatched = false;
+                break;
               }
+              totalScore += termScore;
             }
-            const score = matchedTerms > 0 ? totalScore + matchedTerms * 30 : 0;
-            return { recipe, score };
+            return { recipe, score: allMatched ? totalScore : 0 };
           })
           .filter(item => item.score > 0)
           .sort((a, b) => b.score - a.score)
@@ -552,10 +553,10 @@
         }
       }
 
-      // 3. 若仍無結果（例如英文拼寫容錯），交由 MiniSearch 進行模糊檢索
+      // 3. 若仍無結果（例如英文拼寫容錯），交由 MiniSearch 以 AND 模式進行模糊檢索
       if (searchedRecipes.length === 0 && searchIndex) {
         try {
-          const results = searchIndex.search(query);
+          const results = searchIndex.search(query, { combineWith: 'AND' });
           searchedRecipes = results.map(result => {
             return recipeDb.find(r => r.id === result.id);
           }).filter(Boolean);
